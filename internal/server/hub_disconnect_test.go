@@ -58,22 +58,6 @@ func TestBroadcastOperators_RecipientLeavesMidBroadcast(t *testing.T) {
 	}
 }
 
-// trySend is what the connect handler uses for the initial state push.
-func TestTrySend_AfterDisconnectAndOnFullQueue(t *testing.T) {
-	hub := NewHub(nil, nil, nil)
-	c := newBrowserClient(hub, 0, 1)
-	hub.add(c)
-
-	hub.trySend(c, []byte("a"))
-	hub.trySend(c, []byte("b")) // full queue: dropped, client kept
-	if _, ok := hub.clients[c]; !ok || len(c.send) != 1 {
-		t.Fatalf("full queue: registered=%v queued=%d, want true and 1", ok, len(c.send))
-	}
-
-	hub.remove(c)
-	hub.trySend(c, []byte("c")) // must not panic
-}
-
 // TestMassDisconnect_NoPanic mirrors the field case: a hotspot drops and every
 // operator disappears at once, while each departure triggers the same
 // re-broadcast the server does in onBrowserGone.

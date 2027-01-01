@@ -4813,14 +4813,16 @@ func (s *Server) handleWSBrowser(w http.ResponseWriter, r *http.Request) {
 	s.hub.add(c)
 	go s.store.TouchUserActivity(sess.UserID)
 	// Initial state push: operators list (scoped to this client's contest), full rig list.
+	// Collected here and written by c.start, not queued: see client.start.
+	var initial [][]byte
 	contestID, _, _, _ := sess.ContestInfo()
 	if data, err := json.Marshal(Event{Type: "operators", Payload: s.hub.OperatorsForContest(contestID, s.rigBand)}); err == nil {
-		s.hub.trySend(c, data)
+		initial = append(initial, data)
 	}
 	if data, err := json.Marshal(Event{Type: "rigs", Payload: s.rigs.AllForContest(func(name string) ([]string, []string) {
 		return s.hub.RigUsageForContest(name, contestID)
 	})}); err == nil {
-		s.hub.trySend(c, data)
+		initial = append(initial, data)
 	}
 	// Send recent chat history (last 24 h) to the connecting client.
 	if contestID != 0 {
@@ -4834,20 +4836,18 @@ func (s *Server) handleWSBrowser(w http.ResponseWriter, r *http.Request) {
 					"history": true,
 				}
 				if data, err := json.Marshal(Event{Type: "chat", Payload: p}); err == nil {
-					s.hub.trySend(c, data)
+					initial = append(initial, data)
 				}
 			}
 		}
 	}
 	// Push initial global operators list to the connecting browser.
 	if data, err := json.Marshal(Event{Type: "global_operators", Payload: s.hub.AllConnectedOperators()}); err == nil {
-		s.hub.trySend(c, data)
+		initial = append(initial, data)
 	}
 	// Re-broadcast operators because a new browser is connecting.
 	s.broadcastOperators()
-	go c.writePump()
-	go c.readPump()
-	_ = fmt.Sprintf
+	c.start(initial)
 }
 
 func getQ(q map[string][]string, key string) string {

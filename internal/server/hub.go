@@ -433,23 +433,6 @@ func (h *Hub) deliver(c *client, data []byte) {
 	}
 }
 
-// trySend enqueues data for a single client, silently dropping the message when
-// the client has already left or its queue is full. Unlike deliver it never
-// disconnects the client, and it takes h.mu itself. Code outside the hub must
-// use this instead of writing to c.send directly: the hub may close that
-// channel at any time once the client has been added.
-func (h *Hub) trySend(c *client, data []byte) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if _, ok := h.clients[c]; !ok {
-		return
-	}
-	select {
-	case c.send <- data:
-	default:
-	}
-}
-
 // SendToRig enqueues an event for all helper clients with the given rig name.
 // Returns true if at least one helper received the message.
 func (h *Hub) SendToRig(rigName string, ev Event) bool {
@@ -467,6 +450,29 @@ func (h *Hub) SendToRig(rigName string, ev Event) bool {
 		}
 	}
 	return sent
+}
+
+// start writes the initial messages straight to the connection and then launches
+// the read and write pumps. The client must already be in the hub.
+//
+// The initial state must not go through c.send: the queue is small and nothing
+// drains it before the pumps run, so a long chat history filled it up, lost its
+// tail, and made the next broadcast drop the client as too slow right after it
+// had connected. Writing directly has no size limit, and is safe because
+// writePump, the only other writer, has not started yet. Events broadcast in
+// the meantime wait in c.send and follow the initial messages in order.
+func (c *client) start(initial [][]byte) {
+	for _, data := range initial {
+		_ = c.conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+		if err := c.conn.WriteMessage(websocket.TextMessage, data); err != nil {
+			// readPump fails at once on the closed connection and
+			// unregisters the client.
+			_ = c.conn.Close()
+			break
+		}
+	}
+	go c.writePump()
+	go c.readPump()
 }
 
 // readPump consumes incoming messages and dispatches them to the inbound handler.
