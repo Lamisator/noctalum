@@ -414,12 +414,39 @@ func (h *Hub) BroadcastToContest(contestID int64, ev Event) {
 
 // deliver attempts to enqueue data for c; on a full queue the connection is
 // dropped.  Caller must hold h.mu.
+//
+// A client that is no longer registered is skipped. c.send is closed at the
+// moment a client leaves h.clients (both under h.mu), and a send on a closed
+// channel panics even inside a select with a default case. BroadcastOperators
+// and BroadcastRigs have to release h.mu between collecting their recipients
+// and delivering to them, so a recipient may have disconnected in between;
+// without this check that took the whole process down.
 func (h *Hub) deliver(c *client, data []byte) {
+	if _, ok := h.clients[c]; !ok {
+		return
+	}
 	select {
 	case c.send <- data:
 	default:
 		c.once.Do(func() { close(c.send) })
 		delete(h.clients, c)
+	}
+}
+
+// trySend enqueues data for a single client, silently dropping the message when
+// the client has already left or its queue is full. Unlike deliver it never
+// disconnects the client, and it takes h.mu itself. Code outside the hub must
+// use this instead of writing to c.send directly: the hub may close that
+// channel at any time once the client has been added.
+func (h *Hub) trySend(c *client, data []byte) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if _, ok := h.clients[c]; !ok {
+		return
+	}
+	select {
+	case c.send <- data:
+	default:
 	}
 }
 
