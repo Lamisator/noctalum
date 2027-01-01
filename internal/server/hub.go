@@ -414,7 +414,17 @@ func (h *Hub) BroadcastToContest(contestID int64, ev Event) {
 
 // deliver attempts to enqueue data for c; on a full queue the connection is
 // dropped.  Caller must hold h.mu.
+//
+// A client that is no longer registered is skipped. c.send is closed at the
+// moment a client leaves h.clients (both under h.mu), and a send on a closed
+// channel panics even inside a select with a default case. BroadcastOperators
+// and BroadcastRigs have to release h.mu between collecting their recipients
+// and delivering to them, so a recipient may have disconnected in between;
+// without this check that took the whole process down.
 func (h *Hub) deliver(c *client, data []byte) {
+	if _, ok := h.clients[c]; !ok {
+		return
+	}
 	select {
 	case c.send <- data:
 	default:
@@ -440,6 +450,29 @@ func (h *Hub) SendToRig(rigName string, ev Event) bool {
 		}
 	}
 	return sent
+}
+
+// start writes the initial messages straight to the connection and then launches
+// the read and write pumps. The client must already be in the hub.
+//
+// The initial state must not go through c.send: the queue is small and nothing
+// drains it before the pumps run, so a long chat history filled it up, lost its
+// tail, and made the next broadcast drop the client as too slow right after it
+// had connected. Writing directly has no size limit, and is safe because
+// writePump, the only other writer, has not started yet. Events broadcast in
+// the meantime wait in c.send and follow the initial messages in order.
+func (c *client) start(initial [][]byte) {
+	for _, data := range initial {
+		_ = c.conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+		if err := c.conn.WriteMessage(websocket.TextMessage, data); err != nil {
+			// readPump fails at once on the closed connection and
+			// unregisters the client.
+			_ = c.conn.Close()
+			break
+		}
+	}
+	go c.writePump()
+	go c.readPump()
 }
 
 // readPump consumes incoming messages and dispatches them to the inbound handler.
